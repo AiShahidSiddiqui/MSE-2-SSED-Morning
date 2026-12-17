@@ -2,7 +2,7 @@ name: Docker Practical - Publish and Verify
 
 on:
   push:
-    branches: [main]
+    branches: [mse2-demo]
   workflow_dispatch:
 
 permissions:
@@ -23,8 +23,8 @@ jobs:
 
       - name: Validate required Docker Hub secrets
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_USERNAME: ${{ secrets.DEMO_DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DEMO_DOCKERHUB_TOKEN }}
         run: |
           test -n "$DOCKERHUB_USERNAME" || (echo "Missing DOCKERHUB_USERNAME secret" && exit 1)
           test -n "$DOCKERHUB_TOKEN" || (echo "Missing DOCKERHUB_TOKEN secret" && exit 1)
@@ -35,8 +35,8 @@ jobs:
       - name: Login to Docker Hub
         uses: docker/login-action@v3
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: ${{ secrets.DEMO_DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DEMO_DOCKERHUB_TOKEN }}
 
       - name: Build and push backend
         uses: docker/build-push-action@v6
@@ -44,8 +44,8 @@ jobs:
           context: ./backend
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/taskflow-backend:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/taskflow-backend:${{ github.sha }}
+            ${{ secrets.DEMO_DOCKERHUB_USERNAME }}/backendmse2demo:latest
+            ${{ secrets.DEMO_DOCKERHUB_USERNAME }}/backendmse2demo:${{ github.sha }}
 
       - name: Build and push frontend
         uses: docker/build-push-action@v6
@@ -53,21 +53,23 @@ jobs:
           context: ./frontend
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/taskflow-frontend:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/taskflow-frontend:${{ github.sha }}
+            ${{ secrets.DEMO_DOCKERHUB_USERNAME }}/frontendmse2demo:latest
+            ${{ secrets.DEMO_DOCKERHUB_USERNAME }}/frontendmse2demo:${{ github.sha }}
 
       - name: Create deployment environment file
+        env:
+          DB_PASSWORD: ${{ secrets.DEMO_POSTGRES_PASSWORD }}
+          HUB_USER: ${{ secrets.DEMO_DOCKERHUB_USERNAME }}
         run: |
-          cat > .env <<'EOF'
-          POSTGRES_DB=taskflow
-          POSTGRES_USER=taskflow_user
-          POSTGRES_PASSWORD=deployment_change_me
-          DATABASE_URL=postgresql://taskflow_user:deployment_change_me@postgres:5432/taskflow
-          REDIS_URL=redis://redis:6379
-          JWT_SECRET=replace_with_a_long_random_secret
-          PORT=3000
-          DOCKERHUB_USERNAME=${{ secrets.DOCKERHUB_USERNAME }}
-          EOF
+          set -eu
+          [[ "$DB_PASSWORD" =~ ^[a-zA-Z0-9_-]{16,}$ ]] || { echo "Set a URL-safe POSTGRES_PASSWORD (16+ characters)"; exit 1; }
+          umask 077
+          {
+            echo "POSTGRES_PASSWORD=$DB_PASSWORD"
+            echo "JWT_SECRET=$(openssl rand -hex 32)"
+            echo "DOCKERHUB_USERNAME=$HUB_USER"
+            echo "IMAGE_TAG=$GITHUB_SHA"
+          } > .env
 
       - name: Validate image-based deployment Compose
         run: |
@@ -82,7 +84,7 @@ jobs:
         run: docker compose -f docker-compose.deploy.yml pull
 
       - name: Deploy using Docker Hub images
-        run: docker compose -f docker-compose.deploy.yml up -d
+        run: docker compose -f docker-compose.deploy.yml up -d --wait --wait-timeout 180
 
       - name: Verify deployment
         run: |
@@ -99,7 +101,11 @@ jobs:
             fi
             sleep 3
           done
-          curl --fail --silent http://localhost:8080/ > /dev/null
+      - name: Verify frontend and Nginx routing
+        run: |
+          curl -fsS http://localhost:8080/ | grep -i TaskFlow
+          curl -fsS http://localhost:8080/health
+          echo "Frontend and API proxy reachable"
 
       - name: Run API tests against Docker Hub deployment
         working-directory: tests
@@ -110,13 +116,18 @@ jobs:
           npm install
           npm test
 
+      - name: Verify PostgreSQL persistence
+        env:
+          COMPOSE_FILE: docker-compose.deploy.yml
+        run: bash scripts/persistence-test.sh
+
       - name: Record published image references
         run: |
           {
             echo "## Docker Hub publication"
             echo ""
-            echo "- Backend: \`${{ secrets.DOCKERHUB_USERNAME }}/taskflow-backend:latest\`"
-            echo "- Frontend: \`${{ secrets.DOCKERHUB_USERNAME }}/taskflow-frontend:latest\`"
+            echo "- Backend: \`${{ secrets.DEMO_DOCKERHUB_USERNAME }}/backendmse2demo:latest\`"
+            echo "- Frontend: \`${{ secrets.DEMO_DOCKERHUB_USERNAME }}/frontendmse2demo:latest\`"
             echo "- Commit: \`${GITHUB_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
